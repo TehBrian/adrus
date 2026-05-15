@@ -284,10 +284,14 @@ impl PortalPair {
         pitch: f32,
     ) -> Option<(Vec3, Vec3, f32, f32)> {
         if let (Some(pa), Some(pb)) = (&self.a, &self.b) {
-            if crossed_plane(prev_feet, new_feet, pa.center, pa.normal) {
+            if crossed_plane(prev_feet, new_feet, pa.center, pa.normal)
+                && within_portal_bounds(new_feet, pa)
+            {
                 return Some(teleport(new_feet, velocity, yaw, pitch, pa, pb));
             }
-            if crossed_plane(prev_feet, new_feet, pb.center, pb.normal) {
+            if crossed_plane(prev_feet, new_feet, pb.center, pb.normal)
+                && within_portal_bounds(new_feet, pb)
+            {
                 return Some(teleport(new_feet, velocity, yaw, pitch, pb, pa));
             }
         }
@@ -317,7 +321,14 @@ fn crossed_plane(prev: Vec3, next: Vec3, plane_center: Vec3, plane_normal: Vec3)
     let d_prev = (prev - plane_center).dot(plane_normal);
     let d_next = (next - plane_center).dot(plane_normal);
     // Must have been on the entrance side before, and now at or past the plane.
-    d_prev > 0.01 && d_next <= 0.0
+    d_prev > 0.0 && d_next <= 0.0
+}
+
+fn within_portal_bounds(pos: Vec3, portal: &Portal) -> bool {
+    let offset = pos - portal.center;
+    let r = offset.dot(portal.right).abs();
+    let u = offset.dot(portal.up).abs();
+    r <= PORTAL_W / 2.0 + 0.3 && u <= PORTAL_H / 2.0 + 0.9
 }
 
 /// Teleport from `src` portal to `dst` portal.
