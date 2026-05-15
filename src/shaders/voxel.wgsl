@@ -1,6 +1,9 @@
 struct CameraUniform {
     view_proj: mat4x4<f32>,
     cam_pos: vec3<f32>,
+    _pad: f32,
+    sun_dir: vec3<f32>,
+    ambient: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniform;
@@ -34,12 +37,9 @@ fn vs_main(in: VertexIn) -> VertexOut {
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let tex_color = textureSample(t_atlas, s_atlas, in.uv);
-
-    // Simple directional light
-    let sun_dir = normalize(vec3<f32>(0.6, 1.0, 0.4));
-    let ambient = 0.35;
-    let diffuse = max(dot(normalize(in.normal), sun_dir), 0.0) * 0.65;
+    let sun_dir = normalize(camera.sun_dir);
+    let ambient = camera.ambient;
+    let diffuse = max(dot(normalize(in.normal), sun_dir), 0.0) * (1.0 - ambient);
     let light = ambient + diffuse;
-
     return vec4<f32>(tex_color.rgb * light * in.color.rgb, tex_color.a);
 }

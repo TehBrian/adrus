@@ -150,6 +150,7 @@ impl ApplicationHandler for App {
                     &state.camera,
                     &state.portal_pair,
                     state.controller.hotbar_slot(),
+                    dt,
                 );
 
                 state.window.request_redraw();

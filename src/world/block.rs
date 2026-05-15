@@ -1,11 +1,19 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
+#[allow(dead_code)]
 pub enum BlockType {
     #[default]
     Air = 0,
     Stone = 1,
     Dirt = 2,
     Grass = 3,
+    Sand = 4,
+    Planks = 5,
+    Cobblestone = 6,
+    Gravel = 7,
+    Log = 8,
+    Leaves = 9,
+    Snow = 10,
 }
 
 impl BlockType {
@@ -20,6 +28,13 @@ impl BlockType {
             BlockType::Stone => (1, 1, 1),
             BlockType::Dirt => (2, 2, 2),
             BlockType::Grass => (3, 4, 2),
+            BlockType::Sand => (7, 7, 7),
+            BlockType::Planks => (8, 8, 8),
+            BlockType::Cobblestone => (9, 9, 9),
+            BlockType::Gravel => (10, 10, 10),
+            BlockType::Log => (11, 12, 11),
+            BlockType::Leaves => (13, 13, 13),
+            BlockType::Snow => (14, 15, 2),
         }
     }
 }

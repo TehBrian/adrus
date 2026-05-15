@@ -28,6 +28,11 @@ pub struct Renderer {
     portal_a_bind_group: wgpu::BindGroup,
     portal_b_buf: wgpu::Buffer,
     portal_b_bind_group: wgpu::BindGroup,
+    // Sky uniform buffer + bind group
+    sky_uniform_buf: wgpu::Buffer,
+    sky_bind_group: wgpu::BindGroup,
+    // Accumulated game time (seconds), used for day/night cycle
+    pub time: f32,
 }
 
 #[repr(C)]
@@ -36,6 +41,19 @@ pub struct CameraUniform {
     pub view_proj: [[f32; 4]; 4],
     pub camera_pos: [f32; 3],
     pub _pad: f32,
+    pub sun_dir: [f32; 3],
+    pub ambient: f32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkyUniform {
+    inv_view_proj: [[f32; 4]; 4],
+    sun_dir: [f32; 4],     // xyz = direction, w = ambient
+    cam_pos: [f32; 3],
+    time: f32,
+    screen_size: [f32; 2],
+    _pad: [f32; 2],
 }
 
 fn make_camera_buf(device: &wgpu::Device) -> wgpu::Buffer {
@@ -76,6 +94,21 @@ impl Renderer {
         let portal_a_bind_group = make_camera_bind_group(&ctx.device, &pipelines.camera_bgl, &portal_a_buf);
         let portal_b_bind_group = make_camera_bind_group(&ctx.device, &pipelines.camera_bgl, &portal_b_buf);
 
+        let sky_uniform_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky_uniform_buf"),
+            size: std::mem::size_of::<SkyUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky_bind_group"),
+            layout: &pipelines.sky_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: sky_uniform_buf.as_entire_binding(),
+            }],
+        });
+
         Self {
             depth,
             atlas,
@@ -86,6 +119,9 @@ impl Renderer {
             portal_a_bind_group,
             portal_b_buf,
             portal_b_bind_group,
+            sky_uniform_buf,
+            sky_bind_group,
+            time: 0.0,
         }
     }
 
@@ -95,15 +131,25 @@ impl Renderer {
     }
 
     pub fn render(
-        &self,
+        &mut self,
         ctx: &WgpuContext,
         world: &World,
         camera: &FpsCamera,
         portals: &PortalPair,
         hotbar_slot: usize,
+        dt: f32,
     ) {
+        self.time += dt;
+
         let size = ctx.surface_size();
         let aspect = size.0 as f32 / size.1 as f32;
+
+        // Compute sun direction and ambient light from time-of-day.
+        const DAY_SECS: f32 = 600.0;
+        let angle = self.time * std::f32::consts::TAU / DAY_SECS;
+        let sun_dir_v = glam::Vec3::new(angle.cos(), angle.sin(), 0.25).normalize();
+        let sun_dir = sun_dir_v.to_array();
+        let ambient = (sun_dir_v.y * 0.8 + 0.3).clamp(0.08, 1.0);
 
         let frame = match ctx.surface.get_current_texture() {
             Ok(f) => f,
@@ -120,22 +166,43 @@ impl Renderer {
         });
 
         // Upload ALL camera uniforms before the render pass begins.
-        // (write_buffer calls are staged; switching bind groups inside the pass
-        //  is the correct way to change cameras per draw call.)
-        let main_cam_uniform = camera_uniform(camera, aspect);
+        let main_cam_uniform = camera_uniform(camera, aspect, sun_dir, ambient);
         ctx.queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&main_cam_uniform));
 
         if let (Some(pa), Some(pb)) = (&portals.a, &portals.b) {
             let proj = camera.proj_matrix(aspect);
 
             let view_a = pa.virtual_camera(camera, pb);
-            let virt_a = camera_uniform_raw(oblique_near_proj(proj, view_a, pb.normal, pb.center) * view_a, camera.position);
+            let virt_a = camera_uniform_raw(
+                oblique_near_proj(proj, view_a, pb.normal, pb.center) * view_a,
+                camera.position,
+                sun_dir,
+                ambient,
+            );
             ctx.queue.write_buffer(&self.portal_a_buf, 0, bytemuck::bytes_of(&virt_a));
 
             let view_b = pb.virtual_camera(camera, pa);
-            let virt_b = camera_uniform_raw(oblique_near_proj(proj, view_b, pa.normal, pa.center) * view_b, camera.position);
+            let virt_b = camera_uniform_raw(
+                oblique_near_proj(proj, view_b, pa.normal, pa.center) * view_b,
+                camera.position,
+                sun_dir,
+                ambient,
+            );
             ctx.queue.write_buffer(&self.portal_b_buf, 0, bytemuck::bytes_of(&virt_b));
         }
+
+        // Upload sky uniform.
+        let view_proj_mat = Mat4::from_cols_array_2d(&main_cam_uniform.view_proj);
+        let inv_view_proj = view_proj_mat.inverse().to_cols_array_2d();
+        let sky_uniform = SkyUniform {
+            inv_view_proj,
+            sun_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ambient],
+            cam_pos: camera.position.to_array(),
+            time: self.time,
+            screen_size: [size.0 as f32, size.1 as f32],
+            _pad: [0.0; 2],
+        };
+        ctx.queue.write_buffer(&self.sky_uniform_buf, 0, bytemuck::bytes_of(&sky_uniform));
 
         {
             let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -145,9 +212,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.53,
-                            g: 0.81,
-                            b: 0.98,
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -167,6 +234,11 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+
+            // --- Sky (full-screen, rendered first so everything draws over it) ---
+            rpass.set_pipeline(&self.pipelines.sky);
+            rpass.set_bind_group(0, &self.sky_bind_group, &[]);
+            rpass.draw(0..3, 0..1);
 
             // --- Portal stencil passes ---
             if let (Some(pa), Some(pb)) = (&portals.a, &portals.b) {
@@ -201,9 +273,6 @@ impl Renderer {
                 }
 
                 // Pass 2c: overwrite portal regions' depth with real portal-surface depth.
-                // Virtual-world depths from pass 2a/2b are incorrect for the main depth test;
-                // stamping the portal quad depth (real camera) lets the main voxel pass
-                // correctly occlude geometry behind the portal plane.
                 rpass.set_pipeline(&self.pipelines.portal_depth);
                 rpass.set_stencil_reference(0); // NotEqual(0) → fires in any portal region
                 rpass.set_bind_group(0, &self.camera_bind_group, &[]);
@@ -250,21 +319,25 @@ impl Renderer {
     }
 }
 
-fn camera_uniform(camera: &FpsCamera, aspect: f32) -> CameraUniform {
+fn camera_uniform(camera: &FpsCamera, aspect: f32, sun_dir: [f32; 3], ambient: f32) -> CameraUniform {
     let view = camera.view_matrix();
     let proj = camera.proj_matrix(aspect);
     CameraUniform {
         view_proj: (proj * view).to_cols_array_2d(),
         camera_pos: camera.position.to_array(),
         _pad: 0.0,
+        sun_dir,
+        ambient,
     }
 }
 
-fn camera_uniform_raw(view_proj: Mat4, pos: glam::Vec3) -> CameraUniform {
+fn camera_uniform_raw(view_proj: Mat4, pos: glam::Vec3, sun_dir: [f32; 3], ambient: f32) -> CameraUniform {
     CameraUniform {
         view_proj: view_proj.to_cols_array_2d(),
         camera_pos: pos.to_array(),
         _pad: 0.0,
+        sun_dir,
+        ambient,
     }
 }
 

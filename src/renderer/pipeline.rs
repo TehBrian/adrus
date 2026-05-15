@@ -10,13 +10,29 @@ pub struct Pipelines {
     pub portal_depth: wgpu::RenderPipeline,
     pub portal_frame: wgpu::RenderPipeline,
     pub ui: wgpu::RenderPipeline,
+    pub sky: wgpu::RenderPipeline,
     pub camera_bgl: wgpu::BindGroupLayout,
+    pub sky_bgl: wgpu::BindGroupLayout,
 }
 
 impl Pipelines {
     pub fn new(ctx: &WgpuContext, atlas: &TextureAtlas, _depth: &DepthStencilTexture) -> Self {
         let camera_bgl = ctx.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("camera_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+
+        let sky_bgl = ctx.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
@@ -47,11 +63,18 @@ impl Pipelines {
             push_constant_ranges: &[],
         });
 
+        let sky_layout = ctx.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky_layout"),
+            bind_group_layouts: &[&sky_bgl],
+            push_constant_ranges: &[],
+        });
+
         let voxel_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/voxel.wgsl"));
         let portal_mask_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/portal_mask.wgsl"));
         let portal_view_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/portal_view.wgsl"));
         let portal_frame_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/portal_frame.wgsl"));
         let ui_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/ui.wgsl"));
+        let sky_shader = ctx.device.create_shader_module(wgpu::include_wgsl!("../shaders/sky.wgsl"));
 
         let fmt = ctx.config.format;
 
@@ -78,6 +101,48 @@ impl Pipelines {
             depth_fail_op: wgpu::StencilOperation::Keep,
             pass_op: wgpu::StencilOperation::Keep,
         };
+
+        // --- Sky pipeline (full-screen triangle, always-pass depth, no depth write) ---
+        let sky = ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: "vs_main",
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: fmt,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DepthStencilTexture::FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState {
+                    front: StencilFaceState::IGNORE,
+                    back: StencilFaceState::IGNORE,
+                    read_mask: 0,
+                    write_mask: 0,
+                },
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
 
         // --- Voxel pipeline (normal world rendering, stencil off) ---
         let voxel = ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -336,6 +401,6 @@ impl Pipelines {
             cache: None,
         });
 
-        Self { voxel, portal_mask, portal_view, portal_depth, portal_frame, ui, camera_bgl }
+        Self { voxel, portal_mask, portal_view, portal_depth, portal_frame, ui, sky, camera_bgl, sky_bgl }
     }
 }
