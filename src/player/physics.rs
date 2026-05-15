@@ -5,15 +5,16 @@ use crate::world::World;
 pub const GRAVITY: f32 = -20.0;
 pub const TERMINAL_VEL: f32 = -50.0;
 
-/// AABB sweep-based collision. `passable` returns true for blocks that should be
-/// treated as air (e.g. blocks inside a portal opening).
+/// AABB sweep-based collision. `passable(block, axis)` returns true for blocks that
+/// should be treated as air for the given sweep axis (e.g. blocks inside a portal
+/// opening — only passable when swept in the portal's normal direction).
 pub fn move_and_slide(
     world: &World,
     pos: Vec3,
     vel: Vec3,
     half: Vec3,
     dt: f32,
-    passable: &dyn Fn(IVec3) -> bool,
+    passable: &dyn Fn(IVec3, usize) -> bool,
 ) -> (Vec3, Vec3, bool) {
     let mut p = pos;
     let mut v = vel;
@@ -28,7 +29,7 @@ pub fn move_and_slide(
 
         let next = p + delta;
 
-        if aabb_overlaps_world(world, next, half, passable) {
+        if aabb_overlaps_world(world, next, half, axis, passable) {
             match axis {
                 0 => v.x = 0.0,
                 1 => {
@@ -51,7 +52,8 @@ fn aabb_overlaps_world(
     world: &World,
     center: Vec3,
     half: Vec3,
-    passable: &dyn Fn(IVec3) -> bool,
+    axis: usize,
+    passable: &dyn Fn(IVec3, usize) -> bool,
 ) -> bool {
     let min = center - half;
     let max = center + half;
@@ -67,7 +69,7 @@ fn aabb_overlaps_world(
         for iz in iz_min..iz_max {
             for ix in ix_min..ix_max {
                 let b = IVec3::new(ix, iy, iz);
-                if world.get_block(b).is_solid() && !passable(b) {
+                if world.get_block(b).is_solid() && !passable(b, axis) {
                     return true;
                 }
             }

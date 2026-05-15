@@ -202,7 +202,7 @@ impl PlayerController {
         }
 
         // Physics — blocks inside portal openings are treated as passable.
-        let passable = |b: glam::IVec3| portals.is_passable_block(b);
+        let passable = |b: glam::IVec3, axis: usize| portals.is_passable_block(b, axis);
         let center = self.feet_pos + Vec3::Y * (half.y);
         let (new_center, new_vel, on_ground) = move_and_slide(world, center, self.velocity, half, dt, &passable);
         self.feet_pos = new_center - Vec3::Y * half.y;

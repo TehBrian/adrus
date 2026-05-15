@@ -129,9 +129,11 @@ impl Portal {
         cam.view_matrix() * self.transform() * rot_180 * linked.transform().inverse()
     }
 
-    /// Returns true if `block` is one of the wall blocks inside this portal's opening.
-    /// Used to make those blocks passable so the player can walk through.
-    pub fn is_passable_block(&self, block: glam::IVec3) -> bool {
+    /// Returns true if `block` is one of the wall blocks inside this portal's opening
+    /// and the sweep `axis` matches the portal's normal direction. The axis guard
+    /// prevents the block from being passable when the player approaches from the
+    /// sides or back — only the portal-face direction opens the hole.
+    pub fn is_passable_block(&self, block: glam::IVec3, axis: usize) -> bool {
         let n = self.normal;
         // Only handle axis-aligned vertical-wall portals for now.
         if n.y.abs() > 0.5 {
@@ -139,7 +141,10 @@ impl Portal {
         }
 
         if n.x.abs() > 0.5 {
-            // Portal faces ±X; wall block column is in X, opening width is in Z.
+            // Portal faces ±X; only passable during an X-axis sweep.
+            if axis != 0 {
+                return false;
+            }
             let wall_x = (self.center.x - n.x * 0.6).floor() as i32;
             if block.x != wall_x {
                 return false;
@@ -149,7 +154,10 @@ impl Portal {
                 return false;
             }
         } else {
-            // Portal faces ±Z; wall block column is in Z, opening width is in X.
+            // Portal faces ±Z; only passable during a Z-axis sweep.
+            if axis != 2 {
+                return false;
+            }
             let wall_z = (self.center.z - n.z * 0.6).floor() as i32;
             if block.z != wall_z {
                 return false;
@@ -252,10 +260,10 @@ impl PortalPair {
         }
     }
 
-    /// Returns true if `block` is inside any placed portal's wall opening.
-    pub fn is_passable_block(&self, block: glam::IVec3) -> bool {
-        self.a.as_ref().map_or(false, |p| p.is_passable_block(block))
-            || self.b.as_ref().map_or(false, |p| p.is_passable_block(block))
+    /// Returns true if `block` is inside any placed portal's wall opening for the given sweep axis.
+    pub fn is_passable_block(&self, block: glam::IVec3, axis: usize) -> bool {
+        self.a.as_ref().map_or(false, |p| p.is_passable_block(block, axis))
+            || self.b.as_ref().map_or(false, |p| p.is_passable_block(block, axis))
     }
 
     /// Check if the player crossed a portal plane this tick and teleport if so.
