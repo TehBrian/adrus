@@ -1,0 +1,304 @@
+use glam::{Mat4, Quat, Vec3};
+
+use crate::renderer::mesh::{quad_colored, MeshBuffer, Vertex};
+use crate::world::{block::Face, World};
+
+/// Portal opening: 1 block wide, 2 blocks tall, flush on a surface.
+pub const PORTAL_W: f32 = 1.0;
+pub const PORTAL_H: f32 = 2.0;
+
+pub struct Portal {
+    /// World-space center of the portal opening.
+    pub center: Vec3,
+    /// Outward normal of the surface the portal is on.
+    pub normal: Vec3,
+    /// Up vector (world Y projected onto the portal plane).
+    pub up: Vec3,
+    /// Precomputed right = normal × up.
+    pub right: Vec3,
+
+    /// Mesh for the portal opening (used for stencil masking).
+    pub mesh: Option<MeshBuffer>,
+    /// Mesh for the colored frame border.
+    pub frame_mesh: Option<MeshBuffer>,
+}
+
+impl Portal {
+    pub fn new(
+        center: Vec3,
+        normal: Vec3,
+        color: [f32; 4],
+        device: &wgpu::Device,
+    ) -> Self {
+        let up = if normal.dot(Vec3::Y).abs() > 0.99 {
+            // Portal on floor/ceiling → use Z as up
+            Vec3::Z
+        } else {
+            let up_raw = Vec3::Y - normal * normal.dot(Vec3::Y);
+            up_raw.normalize()
+        };
+        // up × normal gives a right-handed frame: right × up = normal, det = +1.
+        // normal × up (the previous code) gave det = -1 (a reflection), which
+        // flipped the virtual camera and put the entrance on the wrong side.
+        let right = up.cross(normal).normalize();
+
+        // Portal opening quad (slightly offset from the wall to avoid z-fighting)
+        let offset = normal * 0.001;
+        let hw = PORTAL_W / 2.0;
+        let hh = PORTAL_H / 2.0;
+        let corners = [
+            center + offset - right * hw - up * hh,
+            center + offset + right * hw - up * hh,
+            center + offset + right * hw + up * hh,
+            center + offset - right * hw + up * hh,
+        ];
+
+        let (v, i) = quad_colored(corners, normal, [0.0, 0.0, 0.0, 0.0]);
+        let mesh = MeshBuffer::new(device, &v, &i);
+
+        // Frame: 4 border quads (left, right, bottom, top)
+        let frame_thickness = 0.08;
+        let mut fv: Vec<Vertex> = Vec::new();
+        let mut fi: Vec<u32> = Vec::new();
+
+        let add_bar = |fv: &mut Vec<Vertex>, fi: &mut Vec<u32>, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
+            let base = fv.len() as u32;
+            let (qv, qi) = quad_colored([a, b, c, d], normal, color);
+            fv.extend(qv);
+            fi.extend(qi.iter().map(|idx| idx + base));
+        };
+
+        let t = frame_thickness;
+        let o = offset;
+        // Left bar
+        add_bar(&mut fv, &mut fi,
+            center + o - right * (hw + t) - up * (hh + t),
+            center + o - right * hw       - up * (hh + t),
+            center + o - right * hw       + up * (hh + t),
+            center + o - right * (hw + t) + up * (hh + t),
+        );
+        // Right bar
+        add_bar(&mut fv, &mut fi,
+            center + o + right * hw       - up * (hh + t),
+            center + o + right * (hw + t) - up * (hh + t),
+            center + o + right * (hw + t) + up * (hh + t),
+            center + o + right * hw       + up * (hh + t),
+        );
+        // Bottom bar
+        add_bar(&mut fv, &mut fi,
+            center + o - right * (hw + t) - up * (hh + t),
+            center + o + right * (hw + t) - up * (hh + t),
+            center + o + right * (hw + t) - up * hh,
+            center + o - right * (hw + t) - up * hh,
+        );
+        // Top bar
+        add_bar(&mut fv, &mut fi,
+            center + o - right * (hw + t) + up * hh,
+            center + o + right * (hw + t) + up * hh,
+            center + o + right * (hw + t) + up * (hh + t),
+            center + o - right * (hw + t) + up * (hh + t),
+        );
+
+        let frame_mesh = MeshBuffer::new(device, &fv, &fi);
+
+        Self {
+            center,
+            normal,
+            up,
+            right,
+            mesh: Some(mesh),
+            frame_mesh: Some(frame_mesh),
+        }
+    }
+
+    /// Transform matrix that maps this portal's space to world space.
+    pub fn transform(&self) -> Mat4 {
+        Mat4::from_cols(
+            self.right.extend(0.0),
+            self.up.extend(0.0),
+            self.normal.extend(0.0),
+            self.center.extend(1.0),
+        )
+    }
+
+    /// Compute the virtual view matrix for rendering through this portal.
+    /// `self` = the portal the player is looking INTO (entry).
+    /// `linked` = the exit portal on the other side.
+    pub fn virtual_camera(&self, cam: &crate::player::camera::FpsCamera, linked: &Portal) -> Mat4 {
+        let rot_180 = Mat4::from_quat(Quat::from_axis_angle(linked.up, std::f32::consts::PI));
+        let v = cam.view_matrix() * self.transform() * rot_180 * linked.transform().inverse();
+
+        // When the player is far from the entry portal the virtual camera ends up far
+        // behind the exit portal wall, looking through a tiny opening at a nearly
+        // horizontal angle — which shows mostly sky in a flat world. Clamp the
+        // depth behind the exit portal so the view always has nearby geometry.
+        const MAX_DEPTH: f32 = 3.0;
+        let cam_pos = v.inverse().w_axis.truncate();
+        let depth = (cam_pos - linked.center).dot(-linked.normal);
+        if depth > MAX_DEPTH {
+            // V_new = V * T(-shift) is equivalent to moving the camera +shift in world space.
+            let shift = linked.normal * (depth - MAX_DEPTH);
+            v * Mat4::from_translation(-shift)
+        } else {
+            v
+        }
+    }
+
+    /// Returns true if `block` is one of the wall blocks inside this portal's opening.
+    /// Used to make those blocks passable so the player can walk through.
+    pub fn is_passable_block(&self, block: glam::IVec3) -> bool {
+        let n = self.normal;
+        // Only handle axis-aligned vertical-wall portals for now.
+        if n.y.abs() > 0.5 {
+            return false;
+        }
+
+        if n.x.abs() > 0.5 {
+            // Portal faces ±X; wall block column is in X, opening width is in Z.
+            let wall_x = (self.center.x - n.x * 0.6).floor() as i32;
+            if block.x != wall_x {
+                return false;
+            }
+            let z_min = (self.center.z - PORTAL_W / 2.0).floor() as i32;
+            if block.z < z_min || block.z >= z_min + 1 {
+                return false;
+            }
+        } else {
+            // Portal faces ±Z; wall block column is in Z, opening width is in X.
+            let wall_z = (self.center.z - n.z * 0.6).floor() as i32;
+            if block.z != wall_z {
+                return false;
+            }
+            let x_min = (self.center.x - PORTAL_W / 2.0).floor() as i32;
+            if block.x < x_min || block.x >= x_min + 1 {
+                return false;
+            }
+        }
+
+        // Height check: portal spans PORTAL_H blocks tall plus one extra to clear the
+        // player's head when standing at the bottom of the opening (AABB extends ~0.8
+        // above the last portal block).
+        let y_min = (self.center.y - PORTAL_H / 2.0).floor() as i32;
+        block.y >= y_min && block.y < y_min + PORTAL_H as i32 + 1
+    }
+}
+
+pub struct PortalPair {
+    pub a: Option<Portal>,
+    pub b: Option<Portal>,
+    pending_a: Option<(glam::IVec3, Face)>,
+    pending_b: Option<(glam::IVec3, Face)>,
+}
+
+impl Default for PortalPair {
+    fn default() -> Self {
+        Self { a: None, b: None, pending_a: None, pending_b: None }
+    }
+}
+
+impl PortalPair {
+    pub fn place_a(&mut self, hit_block: glam::IVec3, face: Face, _world: &World) {
+        log::info!("Portal A requested at {:?} face {:?}", hit_block, face);
+        self.pending_a = Some((hit_block, face));
+    }
+
+    pub fn place_b(&mut self, hit_block: glam::IVec3, face: Face, _world: &World) {
+        log::info!("Portal B requested at {:?} face {:?}", hit_block, face);
+        self.pending_b = Some((hit_block, face));
+    }
+
+    pub fn flush(&mut self, device: &wgpu::Device) {
+        if let Some((block_pos, face)) = self.pending_a.take() {
+            let center = block_pos_to_portal_center(block_pos, face);
+            self.a = Some(Portal::new(center, face.normal(), [1.0, 0.5, 0.0, 1.0], device));
+        }
+        if let Some((block_pos, face)) = self.pending_b.take() {
+            let center = block_pos_to_portal_center(block_pos, face);
+            self.b = Some(Portal::new(center, face.normal(), [0.0, 0.5, 1.0, 1.0], device));
+        }
+    }
+
+    /// Returns true if `block` is inside any placed portal's wall opening.
+    pub fn is_passable_block(&self, block: glam::IVec3) -> bool {
+        self.a.as_ref().map_or(false, |p| p.is_passable_block(block))
+            || self.b.as_ref().map_or(false, |p| p.is_passable_block(block))
+    }
+
+    /// Check if the player crossed a portal plane this tick and teleport if so.
+    /// `prev_feet` is the feet position before movement, `new_feet` is after.
+    /// Returns Some((new_feet_pos, new_velocity, new_yaw, new_pitch)) if teleported.
+    pub fn check_teleport(
+        &self,
+        prev_feet: Vec3,
+        new_feet: Vec3,
+        velocity: Vec3,
+        yaw: f32,
+        pitch: f32,
+    ) -> Option<(Vec3, Vec3, f32, f32)> {
+        if let (Some(pa), Some(pb)) = (&self.a, &self.b) {
+            if crossed_plane(prev_feet, new_feet, pa.center, pa.normal) {
+                return Some(teleport(new_feet, velocity, yaw, pitch, pa, pb));
+            }
+            if crossed_plane(prev_feet, new_feet, pb.center, pb.normal) {
+                return Some(teleport(new_feet, velocity, yaw, pitch, pb, pa));
+            }
+        }
+        None
+    }
+}
+
+fn block_pos_to_portal_center(block_pos: glam::IVec3, face: Face) -> Vec3 {
+    let block_center = Vec3::new(
+        block_pos.x as f32 + 0.5,
+        block_pos.y as f32 + 0.5,
+        block_pos.z as f32 + 0.5,
+    );
+    let mut center = block_center + face.normal() * 0.5;
+    // For wall faces snap the portal bottom to the block's base so the
+    // 2-tall opening sits flush with the floor of the clicked block.
+    match face {
+        Face::PosX | Face::NegX | Face::PosZ | Face::NegZ => {
+            center.y = block_pos.y as f32 + PORTAL_H / 2.0;
+        }
+        _ => {}
+    }
+    center
+}
+
+fn crossed_plane(prev: Vec3, next: Vec3, plane_center: Vec3, plane_normal: Vec3) -> bool {
+    let d_prev = (prev - plane_center).dot(plane_normal);
+    let d_next = (next - plane_center).dot(plane_normal);
+    // Must have been on the entrance side before, and now at or past the plane.
+    d_prev > 0.01 && d_next <= 0.0
+}
+
+/// Teleport from `src` portal to `dst` portal.
+fn teleport(
+    pos: Vec3,
+    vel: Vec3,
+    yaw: f32,
+    pitch: f32,
+    src: &Portal,
+    dst: &Portal,
+) -> (Vec3, Vec3, f32, f32) {
+    // The 180° flip around dst's up axis accounts for the "back-to-back" portal geometry:
+    // entering src in the -src.normal direction should exit dst in the +dst.normal direction.
+    let rot_180 = Quat::from_axis_angle(dst.up, std::f32::consts::PI);
+    let src_to_dst = dst.transform() * Mat4::from_quat(rot_180) * src.transform().inverse();
+
+    let new_pos = src_to_dst.transform_point3(pos);
+    let new_vel = src_to_dst.transform_vector3(vel);
+
+    // Transform the camera's forward vector (not just a yaw delta) to get correct
+    // orientation for any portal angle combination, including pitch.
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let old_fwd = Vec3::new(cy * cp, sp, sy * cp);
+    let new_fwd = src_to_dst.transform_vector3(old_fwd).normalize();
+
+    // forward = (cos(yaw)*cos(pitch), sin(pitch), sin(yaw)*cos(pitch))
+    let new_pitch = new_fwd.y.asin().clamp(-89_f32.to_radians(), 89_f32.to_radians());
+    let new_yaw = new_fwd.z.atan2(new_fwd.x);
+
+    (new_pos, new_vel, new_yaw, new_pitch)
+}
