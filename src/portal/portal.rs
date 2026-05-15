@@ -126,22 +126,7 @@ impl Portal {
     /// `linked` = the exit portal on the other side.
     pub fn virtual_camera(&self, cam: &crate::player::camera::FpsCamera, linked: &Portal) -> Mat4 {
         let rot_180 = Mat4::from_quat(Quat::from_axis_angle(linked.up, std::f32::consts::PI));
-        let v = cam.view_matrix() * self.transform() * rot_180 * linked.transform().inverse();
-
-        // When the player is far from the entry portal the virtual camera ends up far
-        // behind the exit portal wall, looking through a tiny opening at a nearly
-        // horizontal angle — which shows mostly sky in a flat world. Clamp the
-        // depth behind the exit portal so the view always has nearby geometry.
-        const MAX_DEPTH: f32 = 3.0;
-        let cam_pos = v.inverse().w_axis.truncate();
-        let depth = (cam_pos - linked.center).dot(-linked.normal);
-        if depth > MAX_DEPTH {
-            // V_new = V * T(-shift) is equivalent to moving the camera +shift in world space.
-            let shift = linked.normal * (depth - MAX_DEPTH);
-            v * Mat4::from_translation(-shift)
-        } else {
-            v
-        }
+        cam.view_matrix() * self.transform() * rot_180 * linked.transform().inverse()
     }
 
     /// Returns true if `block` is one of the wall blocks inside this portal's opening.
@@ -181,6 +166,55 @@ impl Portal {
         let y_min = (self.center.y - PORTAL_H / 2.0).floor() as i32;
         block.y >= y_min && block.y < y_min + PORTAL_H as i32 + 1
     }
+}
+
+/// Modify `proj` so its near clip plane coincides with the exit portal's surface.
+///
+/// The virtual camera sits behind the exit portal wall. Without this, the wall
+/// geometry between the virtual camera and the portal opening is rendered inside
+/// the stencil region, blocking the view. This replaces the projection's near
+/// plane with the exit portal plane so that only the exit-space geometry is drawn.
+///
+/// Uses Lengyel's oblique near clipping for [0, 1] depth (wgpu/Vulkan convention,
+/// as produced by `glam::Mat4::perspective_rh`).
+pub fn oblique_near_proj(
+    proj: Mat4,
+    view: Mat4,
+    exit_normal: Vec3,
+    exit_center: Vec3,
+) -> Mat4 {
+    use glam::Vec4;
+
+    // World-space portal plane: N·P + d = 0; visible (exit) side where N·P + d ≥ 0.
+    let d = -exit_normal.dot(exit_center);
+    let clip_world = Vec4::new(exit_normal.x, exit_normal.y, exit_normal.z, d);
+
+    // Transform clip plane to virtual camera view space: c = (V⁻¹)ᵀ · p_world.
+    let clip_view = view.inverse().transpose() * clip_world;
+
+    // q is the frustum "corner" used to scale the clip plane into NDC row 2.
+    let q = Vec4::new(
+        clip_view.x.signum() / proj.x_axis.x,
+        clip_view.y.signum() / proj.y_axis.y,
+        -1.0_f32,
+        (1.0 + proj.z_axis.z) / proj.w_axis.z,
+    );
+
+    let dot = clip_view.dot(q);
+    if dot.abs() < 1e-6 {
+        return proj;
+    }
+
+    // New row 2: encodes the clip plane as the near plane.
+    // For [0, 1] NDC: r = c / dot(c, q) — no row3 subtraction (that's the GL [-1,1] term).
+    let r = clip_view * (1.0 / dot);
+
+    Mat4::from_cols(
+        proj.x_axis.with_z(r.x),
+        proj.y_axis.with_z(r.y),
+        proj.z_axis.with_z(r.z),
+        proj.w_axis.with_z(r.w),
+    )
 }
 
 pub struct PortalPair {

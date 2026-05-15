@@ -7,7 +7,7 @@ pub mod texture;
 use glam::Mat4;
 
 use crate::player::camera::FpsCamera;
-use crate::portal::PortalPair;
+use crate::portal::{oblique_near_proj, PortalPair};
 use crate::world::World;
 
 use context::WgpuContext;
@@ -128,10 +128,12 @@ impl Renderer {
         if let (Some(pa), Some(pb)) = (&portals.a, &portals.b) {
             let proj = camera.proj_matrix(aspect);
 
-            let virt_a = camera_uniform_raw(proj * pa.virtual_camera(camera, pb), camera.position);
+            let view_a = pa.virtual_camera(camera, pb);
+            let virt_a = camera_uniform_raw(oblique_near_proj(proj, view_a, pb.normal, pb.center) * view_a, camera.position);
             ctx.queue.write_buffer(&self.portal_a_buf, 0, bytemuck::bytes_of(&virt_a));
 
-            let virt_b = camera_uniform_raw(proj * pb.virtual_camera(camera, pa), camera.position);
+            let view_b = pb.virtual_camera(camera, pa);
+            let virt_b = camera_uniform_raw(oblique_near_proj(proj, view_b, pa.normal, pa.center) * view_b, camera.position);
             ctx.queue.write_buffer(&self.portal_b_buf, 0, bytemuck::bytes_of(&virt_b));
         }
 
