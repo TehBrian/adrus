@@ -310,8 +310,10 @@ impl Renderer {
 
             // --- Hotbar UI ---
             let hotbar = build_hotbar(&ctx.device, hotbar_slot, aspect);
+            let crosshair = build_crosshair(&ctx.device, aspect);
             rpass.set_pipeline(&self.pipelines.ui);
             hotbar.draw_indexed(&mut rpass);
+            crosshair.draw_indexed(&mut rpass);
         }
 
         ctx.queue.submit(std::iter::once(enc.finish()));
@@ -390,6 +392,37 @@ fn build_hotbar(device: &wgpu::Device, active_slot: usize, aspect: f32) -> MeshB
         // Inner colored quad
         add_quad(x, y, x + slot_w, y + slot_h, slot_colors[i]);
     }
+
+    MeshBuffer::new(device, &verts, &idxs)
+}
+
+fn build_crosshair(device: &wgpu::Device, aspect: f32) -> MeshBuffer {
+    let color = [1.0f32, 1.0, 1.0, 0.85];
+    let thick_x = 0.003;           // half-thickness in NDC x
+    let thick_y = thick_x * aspect; // keep pixels square
+    let len_x = 0.022;
+    let len_y = len_x * aspect;
+
+    let mut verts: Vec<Vertex> = Vec::new();
+    let mut idxs: Vec<u32> = Vec::new();
+
+    let mut add_quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        let base = verts.len() as u32;
+        for &[x, y] in &[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] {
+            verts.push(Vertex {
+                position: [x, y, 0.0],
+                uv: [0.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                color,
+            });
+        }
+        idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+
+    // Horizontal bar
+    add_quad(-len_x, -thick_y, len_x, thick_y);
+    // Vertical bar
+    add_quad(-thick_x, -len_y, thick_x, len_y);
 
     MeshBuffer::new(device, &verts, &idxs)
 }
