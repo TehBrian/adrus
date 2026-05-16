@@ -147,8 +147,8 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     // Horizon fog: blend air near the horizon toward the same fog color as voxels
-    let day_t = clamp((sky.sun_dir.w - 0.08) / 0.92, 0.0, 1.0);
-    let fog_color = mix(vec3<f32>(0.008, 0.008, 0.038), vec3<f32>(0.52, 0.76, 0.96), day_t);
+    let fog_day_t = clamp((sky.sun_dir.w - 0.08) / 0.92, 0.0, 1.0);
+    let fog_color = mix(vec3<f32>(0.008, 0.008, 0.038), vec3<f32>(0.52, 0.76, 0.96), fog_day_t);
     let sky_fog_t = smoothstep(0.2, 0.0, ray_dir.y);
     color = mix(color, fog_color, sky_fog_t);
 
