@@ -125,24 +125,40 @@ impl Portal {
     /// `self` = the portal the player is looking INTO (entry).
     /// `linked` = the exit portal on the other side.
     pub fn virtual_camera(&self, cam: &crate::player::camera::FpsCamera, linked: &Portal) -> Mat4 {
-        let rot_180 = Mat4::from_quat(Quat::from_axis_angle(linked.up, std::f32::consts::PI));
+        // Rotate 180° around local Y (the portal's up axis in its own frame).
+        // Using Vec3::Y here means the rotation acts in portal-local space, where Y is
+        // always the "up" column regardless of world orientation. Using linked.up (world
+        // space) would be wrong for floor/ceiling portals where local Y ≠ world Y.
+        let rot_180 = Mat4::from_quat(Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI));
         cam.view_matrix() * self.transform() * rot_180 * linked.transform().inverse()
     }
 
-    /// Returns true if `block` is one of the wall blocks inside this portal's opening,
-    /// the sweep `axis` matches the portal's normal direction, and the player is on the
-    /// front (normal) side of the portal plane. All three guards together prevent the
-    /// block from being passable from the sides, back, or wrong axis.
+    /// Returns true if `block` is one of the wall/floor/ceiling blocks inside this
+    /// portal's opening, the sweep `axis` matches the portal's normal direction, and
+    /// the player is on the front (normal) side of the portal plane.
     pub fn is_passable_block(&self, block: glam::IVec3, axis: usize, player_center: Vec3) -> bool {
         let n = self.normal;
-        // Only handle axis-aligned vertical-wall portals for now.
-        if n.y.abs() > 0.5 {
-            return false;
-        }
 
         // Player must be on the front (normal) side of the portal plane.
         if (player_center - self.center).dot(n) < 0.0 {
             return false;
+        }
+
+        if n.y.abs() > 0.5 {
+            // Floor/ceiling portal — passable only during a Y-axis sweep.
+            if axis != 1 {
+                return false;
+            }
+            let wall_y = (self.center.y - n.y * 0.6).floor() as i32;
+            if block.y != wall_y {
+                return false;
+            }
+            let x_min = (self.center.x - PORTAL_W / 2.0).floor() as i32;
+            if block.x < x_min || block.x >= x_min + PORTAL_W as i32 {
+                return false;
+            }
+            let z_min = (self.center.z - PORTAL_H / 2.0).floor() as i32;
+            return block.z >= z_min && block.z < z_min + PORTAL_H as i32;
         }
 
         if n.x.abs() > 0.5 {
@@ -320,8 +336,10 @@ fn block_pos_to_portal_center(block_pos: glam::IVec3, face: Face) -> Vec3 {
 fn crossed_plane(prev: Vec3, next: Vec3, plane_center: Vec3, plane_normal: Vec3) -> bool {
     let d_prev = (prev - plane_center).dot(plane_normal);
     let d_next = (next - plane_center).dot(plane_normal);
-    // Must have been on the entrance side before, and now at or past the plane.
-    d_prev > 0.0 && d_next <= 0.0
+    // >= 0 instead of > 0 so floor portals work: the player's feet sit exactly on the
+    // portal plane (d_prev == 0) when standing on the floor block, and the teleport
+    // should still fire when they fall through.
+    d_prev >= 0.0 && d_next < 0.0
 }
 
 fn within_portal_bounds(pos: Vec3, portal: &Portal) -> bool {
@@ -340,9 +358,8 @@ fn teleport(
     src: &Portal,
     dst: &Portal,
 ) -> (Vec3, Vec3, f32, f32) {
-    // The 180° flip around dst's up axis accounts for the "back-to-back" portal geometry:
-    // entering src in the -src.normal direction should exit dst in the +dst.normal direction.
-    let rot_180 = Quat::from_axis_angle(dst.up, std::f32::consts::PI);
+    // 180° flip around local Y (portal frame up) — same reasoning as virtual_camera.
+    let rot_180 = Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI);
     let src_to_dst = dst.transform() * Mat4::from_quat(rot_180) * src.transform().inverse();
 
     let new_pos = src_to_dst.transform_point3(pos);
