@@ -21,6 +21,15 @@ impl BlockType {
         !matches!(self, BlockType::Air)
     }
 
+    /// How much sky light this block absorbs per layer (0 = transparent, 15 = fully opaque).
+    pub fn light_opacity(self) -> u8 {
+        match self {
+            BlockType::Air => 0,
+            BlockType::Leaves => 1,
+            _ => 15,
+        }
+    }
+
     /// Returns (top_tile, side_tile, bottom_tile) atlas tile indices.
     pub fn tiles(self) -> (u32, u32, u32) {
         match self {

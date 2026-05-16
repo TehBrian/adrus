@@ -152,8 +152,9 @@ impl World {
             xz_set.insert((cx, cz));
         }
 
-        // Phase 1: column scan — propagate full sky light straight down through air.
-        // Solid blocks reset it to 0. All blocks with sky_light=15 seed the BFS.
+        // Phase 1: column scan — propagate sky light straight down.
+        // Each block absorbs light equal to its opacity (0 = transparent, 15 = fully opaque).
+        // All blocks that received any sky light seed the BFS.
         for &(cx, cz) in &xz_set {
             for lz in 0..CHUNK_SIZE {
                 for lx in 0..CHUNK_SIZE {
@@ -165,11 +166,9 @@ impl World {
                         let cp = ChunkPos(cx, cy, cz);
                         if let Some(chunk) = self.chunks.get_mut(&cp) {
                             for ly in (0..CHUNK_SIZE).rev() {
-                                if chunk.get(lx, ly, lz).is_solid() {
-                                    sky = 0;
-                                }
+                                sky = sky.saturating_sub(chunk.get(lx, ly, lz).light_opacity());
                                 chunk.set_sky_light(lx, ly, lz, sky);
-                                if sky == 15 {
+                                if sky > 0 {
                                     queue.push_back(IVec3::new(wx, cy * CHUNK_SIZE + ly, wz));
                                 }
                             }
@@ -179,7 +178,8 @@ impl World {
             }
         }
 
-        // Phase 2: BFS — spread light horizontally (and in all directions) at -1 per step.
+        // Phase 2: BFS — spread light in all directions at -1 per step.
+        // Fully opaque blocks (opacity=15) block propagation; partially transparent ones (e.g. leaves) allow it.
         let dirs = [
             IVec3::X, IVec3::NEG_X,
             IVec3::Z, IVec3::NEG_Z,
@@ -191,7 +191,7 @@ impl World {
             for &dir in &dirs {
                 let nb = pos + dir;
                 if !self.chunks.contains_key(&ChunkPos::from_world_block(nb)) { continue; }
-                if self.get_block(nb).is_solid() { continue; }
+                if self.get_block(nb).light_opacity() >= 15 { continue; }
                 let new_level = level - 1;
                 if new_level == 0 { continue; }
                 if self.sky_light_at(nb) >= new_level { continue; }
