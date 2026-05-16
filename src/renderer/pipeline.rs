@@ -11,6 +11,7 @@ pub struct Pipelines {
     pub portal_frame: wgpu::RenderPipeline,
     pub ui: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
+    pub portal_sky: wgpu::RenderPipeline,
     pub camera_bgl: wgpu::BindGroupLayout,
     pub sky_bgl: wgpu::BindGroupLayout,
 }
@@ -401,6 +402,48 @@ impl Pipelines {
             cache: None,
         });
 
-        Self { voxel, portal_mask, portal_view, portal_depth, portal_frame, ui, sky, camera_bgl, sky_bgl }
+        // --- Portal sky pipeline (sky through portal, stencil Equal) ---
+        let portal_sky = ctx.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("portal_sky"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &sky_shader,
+                entry_point: "vs_main",
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sky_shader,
+                entry_point: "fs_main",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: fmt,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DepthStencilTexture::FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState {
+                    front: stencil_equal,
+                    back: stencil_equal,
+                    read_mask: 0xff,
+                    write_mask: 0,
+                },
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        Self { voxel, portal_mask, portal_view, portal_depth, portal_frame, ui, sky, portal_sky, camera_bgl, sky_bgl }
     }
 }

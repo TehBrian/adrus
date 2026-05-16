@@ -31,6 +31,11 @@ pub struct Renderer {
     // Sky uniform buffer + bind group
     sky_uniform_buf: wgpu::Buffer,
     sky_bind_group: wgpu::BindGroup,
+    // Sky uniforms for virtual cameras (sky seen through each portal)
+    portal_a_sky_buf: wgpu::Buffer,
+    portal_a_sky_bind_group: wgpu::BindGroup,
+    portal_b_sky_buf: wgpu::Buffer,
+    portal_b_sky_bind_group: wgpu::BindGroup,
     // Accumulated game time (seconds), used for day/night cycle
     pub time: f32,
 }
@@ -109,6 +114,29 @@ impl Renderer {
             }],
         });
 
+        let make_sky_buf = |label: &'static str| {
+            ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<SkyUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let make_sky_bg = |buf: &wgpu::Buffer| {
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("portal_sky_bind_group"),
+                layout: &pipelines.sky_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buf.as_entire_binding(),
+                }],
+            })
+        };
+        let portal_a_sky_buf = make_sky_buf("portal_a_sky_buf");
+        let portal_a_sky_bind_group = make_sky_bg(&portal_a_sky_buf);
+        let portal_b_sky_buf = make_sky_buf("portal_b_sky_buf");
+        let portal_b_sky_bind_group = make_sky_bg(&portal_b_sky_buf);
+
         Self {
             depth,
             atlas,
@@ -121,6 +149,10 @@ impl Renderer {
             portal_b_bind_group,
             sky_uniform_buf,
             sky_bind_group,
+            portal_a_sky_buf,
+            portal_a_sky_bind_group,
+            portal_b_sky_buf,
+            portal_b_sky_bind_group,
             time: 0.0,
         }
     }
@@ -189,6 +221,27 @@ impl Renderer {
                 ambient,
             );
             ctx.queue.write_buffer(&self.portal_b_buf, 0, bytemuck::bytes_of(&virt_b));
+
+            // Sky uniforms for each portal's virtual camera (non-oblique proj for ray correctness).
+            let sky_a = SkyUniform {
+                inv_view_proj: (proj * view_a).inverse().to_cols_array_2d(),
+                sun_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ambient],
+                cam_pos: camera.position.to_array(),
+                time: self.time,
+                screen_size: [size.0 as f32, size.1 as f32],
+                _pad: [0.0; 2],
+            };
+            ctx.queue.write_buffer(&self.portal_a_sky_buf, 0, bytemuck::bytes_of(&sky_a));
+
+            let sky_b = SkyUniform {
+                inv_view_proj: (proj * view_b).inverse().to_cols_array_2d(),
+                sun_dir: [sun_dir[0], sun_dir[1], sun_dir[2], ambient],
+                cam_pos: camera.position.to_array(),
+                time: self.time,
+                screen_size: [size.0 as f32, size.1 as f32],
+                _pad: [0.0; 2],
+            };
+            ctx.queue.write_buffer(&self.portal_b_sky_buf, 0, bytemuck::bytes_of(&sky_b));
         }
 
         // Upload sky uniform.
@@ -255,6 +308,16 @@ impl Renderer {
                 if let Some(mesh) = &pb.mesh {
                     mesh.draw_indexed(&mut rpass);
                 }
+
+                // Pass 1c/1d: render sky through each portal using its virtual camera's
+                // inv_view_proj so the sky orientation matches what you'd see from the other side.
+                rpass.set_pipeline(&self.pipelines.portal_sky);
+                rpass.set_stencil_reference(1);
+                rpass.set_bind_group(0, &self.portal_a_sky_bind_group, &[]);
+                rpass.draw(0..3, 0..1);
+                rpass.set_stencil_reference(2);
+                rpass.set_bind_group(0, &self.portal_b_sky_bind_group, &[]);
+                rpass.draw(0..3, 0..1);
 
                 // Pass 2a: render world through portal A's virtual camera (stencil=1)
                 rpass.set_pipeline(&self.pipelines.portal_view);
