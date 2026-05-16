@@ -84,27 +84,40 @@ fn grass_side() -> RgbImage {
     let mut img = RgbImage::new(16, 16);
     for y in 0..16u32 {
         for x in 0..16u32 {
-            let c = if y == 0 {
-                let v = h(x, y, 41) % 3;
+            let c = if y <= 2 {
+                // solid green band (3 pixels)
+                let v = h(x, y, 41 + y) % 3;
                 match v {
                     0 => (80, 138, 35),
                     1 => (100, 158, 48),
                     _ => (92, 148, 40),
                 }
-            } else if y == 1 {
+            } else if y == 3 {
+                // taper: some dirt (~25% dirt)
                 if h(x, y, 42) % 4 == 0 {
-                    (88, 140, 38)
-                } else {
                     let v = h(x, y, 2) % 11;
                     match v {
                         0 | 1 => (88, 54, 22),
                         8 | 9 | 10 => (148, 102, 62),
                         _ => (120, 78, 44),
                     }
+                } else {
+                    let v = h(x, y, 41 + y) % 3;
+                    match v {
+                        0 => (80, 138, 35),
+                        1 => (100, 158, 48),
+                        _ => (92, 148, 40),
+                    }
                 }
-            } else if y == 2 {
-                if h(x, y, 43) % 6 == 0 {
-                    (88, 138, 36)
+            } else if y == 4 {
+                // taper: mostly dirt (~75% dirt)
+                if h(x, y, 43) % 4 == 0 {
+                    let v = h(x, y, 41 + y) % 3;
+                    match v {
+                        0 => (80, 138, 35),
+                        1 => (100, 158, 48),
+                        _ => (92, 148, 40),
+                    }
                 } else {
                     let v = h(x, y, 2) % 11;
                     match v {
@@ -114,6 +127,7 @@ fn grass_side() -> RgbImage {
                     }
                 }
             } else {
+                // all dirt
                 let v = h(x, y, 2) % 11;
                 match v {
                     0 | 1 => (88, 54, 22),
