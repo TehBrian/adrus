@@ -26,6 +26,7 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) world_pos: vec3<f32>,
 }
 
 @vertex
@@ -35,6 +36,7 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv = in.uv;
     out.normal = in.normal;
     out.color = in.color;
+    out.world_pos = in.position;
     return out;
 }
 
@@ -45,5 +47,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let ambient = camera.ambient;
     let diffuse = max(dot(normalize(in.normal), sun_dir), 0.0) * (1.0 - ambient);
     let light = ambient + diffuse;
-    return vec4<f32>(tex_color.rgb * light * in.color.rgb, tex_color.a);
+    let lit = tex_color.rgb * light * in.color.rgb;
+
+    let dist = length(in.world_pos - camera.cam_pos);
+    let fog_t = smoothstep(55.0, 70.0, dist);
+    let day_t = clamp((ambient - 0.08) / 0.92, 0.0, 1.0);
+    let fog_color = mix(vec3<f32>(0.008, 0.008, 0.038), vec3<f32>(0.52, 0.76, 0.96), day_t);
+    return vec4<f32>(mix(lit, fog_color, fog_t), tex_color.a);
 }
