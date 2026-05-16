@@ -5,6 +5,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::dpi::PhysicalPosition;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::player::{camera::FpsCamera, controller::PlayerController};
@@ -73,8 +74,7 @@ impl ApplicationHandler for App {
         };
 
         state.mouse_captured = true;
-        let _ = state.window.set_cursor_grab(CursorGrabMode::Locked);
-        state.window.set_cursor_visible(false);
+        capture_cursor(&state.window);
 
         self.state = Some(state);
     }
@@ -97,8 +97,7 @@ impl ApplicationHandler for App {
             } => {
                 if !state.mouse_captured {
                     state.mouse_captured = true;
-                    let _ = state.window.set_cursor_grab(CursorGrabMode::Locked);
-                    state.window.set_cursor_visible(false);
+                    capture_cursor(&state.window);
                 } else {
                     handle_break(state);
                 }
@@ -190,6 +189,14 @@ impl ApplicationHandler for App {
             state.window.request_redraw();
         }
     }
+}
+
+fn capture_cursor(window: &Window) {
+    let size = window.inner_size();
+    let center = PhysicalPosition::new(size.width / 2, size.height / 2);
+    let _ = window.set_cursor_position(center);
+    let _ = window.set_cursor_grab(CursorGrabMode::Locked);
+    window.set_cursor_visible(false);
 }
 
 fn handle_break(state: &mut GameState) {
