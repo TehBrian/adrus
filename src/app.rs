@@ -5,7 +5,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::player::{camera::FpsCamera, controller::PlayerController};
 use crate::portal::PortalPair;
@@ -60,7 +60,7 @@ impl ApplicationHandler for App {
         let controller = PlayerController::new();
         let portal_pair = PortalPair::default();
 
-        self.state = Some(GameState {
+        let mut state = GameState {
             window,
             ctx,
             renderer,
@@ -70,7 +70,13 @@ impl ApplicationHandler for App {
             portal_pair,
             last_frame: Instant::now(),
             mouse_captured: false,
-        });
+        };
+
+        state.mouse_captured = true;
+        let _ = state.window.set_cursor_grab(CursorGrabMode::Locked);
+        state.window.set_cursor_visible(false);
+
+        self.state = Some(state);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -119,6 +125,13 @@ impl ApplicationHandler for App {
                                 state.window.set_cursor_visible(true);
                             } else {
                                 event_loop.exit();
+                            }
+                        }
+                        KeyCode::F11 if pressed => {
+                            if state.window.fullscreen().is_some() {
+                                state.window.set_fullscreen(None);
+                            } else {
+                                state.window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                             }
                         }
                         _ => state.controller.key_event(code, pressed),
