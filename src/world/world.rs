@@ -40,6 +40,7 @@ impl World {
         }
 
         place_trees(&mut w, &terrain_noise, &biome_noise);
+        w.compute_skylight();
 
         w
     }
@@ -80,23 +81,122 @@ impl World {
             if let Some(chunk) = self.chunks.get(&cp) {
                 let origin = cp.world_origin();
                 let chunks = &self.chunks;
-                let (verts, idxs) = chunk.build_mesh(origin, |lx, ly, lz| {
-                    if lx >= 0 && lx < CHUNK_SIZE && ly >= 0 && ly < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE {
-                        chunk.get(lx, ly, lz)
-                    } else {
-                        let wx = cp.0 * CHUNK_SIZE + lx;
-                        let wy = cp.1 * CHUNK_SIZE + ly;
-                        let wz = cp.2 * CHUNK_SIZE + lz;
-                        let ncp = ChunkPos::from_world_block(IVec3::new(wx, wy, wz));
-                        let nlp = ChunkPos::local(IVec3::new(wx, wy, wz));
-                        chunks.get(&ncp).map(|c| c.get(nlp.x, nlp.y, nlp.z)).unwrap_or(BlockType::Air)
-                    }
-                });
+                let (verts, idxs) = chunk.build_mesh(
+                    origin,
+                    |lx, ly, lz| {
+                        if lx >= 0 && lx < CHUNK_SIZE && ly >= 0 && ly < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE {
+                            chunk.get(lx, ly, lz)
+                        } else {
+                            let wx = cp.0 * CHUNK_SIZE + lx;
+                            let wy = cp.1 * CHUNK_SIZE + ly;
+                            let wz = cp.2 * CHUNK_SIZE + lz;
+                            let ncp = ChunkPos::from_world_block(IVec3::new(wx, wy, wz));
+                            let nlp = ChunkPos::local(IVec3::new(wx, wy, wz));
+                            chunks.get(&ncp).map(|c| c.get(nlp.x, nlp.y, nlp.z)).unwrap_or(BlockType::Air)
+                        }
+                    },
+                    |lx, ly, lz| {
+                        if lx >= 0 && lx < CHUNK_SIZE && ly >= 0 && ly < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE {
+                            chunk.get_sky_light(lx, ly, lz)
+                        } else {
+                            let wx = cp.0 * CHUNK_SIZE + lx;
+                            let wy = cp.1 * CHUNK_SIZE + ly;
+                            let wz = cp.2 * CHUNK_SIZE + lz;
+                            let ncp = ChunkPos::from_world_block(IVec3::new(wx, wy, wz));
+                            let nlp = ChunkPos::local(IVec3::new(wx, wy, wz));
+                            chunks.get(&ncp).map(|c| c.get_sky_light(nlp.x, nlp.y, nlp.z)).unwrap_or(15)
+                        }
+                    },
+                );
                 if !verts.is_empty() {
                     self.meshes.insert(cp, MeshBuffer::new(device, &verts, &idxs));
                 } else {
                     self.meshes.remove(&cp);
                 }
+            }
+        }
+    }
+
+    fn sky_light_at(&self, pos: IVec3) -> u8 {
+        let cp = ChunkPos::from_world_block(pos);
+        let lp = ChunkPos::local(pos);
+        self.chunks.get(&cp).map(|c| c.get_sky_light(lp.x, lp.y, lp.z)).unwrap_or(15)
+    }
+
+    fn set_sky_light_at(&mut self, pos: IVec3, level: u8) {
+        let cp = ChunkPos::from_world_block(pos);
+        let lp = ChunkPos::local(pos);
+        if let Some(chunk) = self.chunks.get_mut(&cp) {
+            chunk.set_sky_light(lp.x, lp.y, lp.z, level);
+        }
+    }
+
+    pub fn compute_skylight(&mut self) {
+        use std::collections::VecDeque;
+
+        let chunk_positions: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+        if chunk_positions.is_empty() { return; }
+
+        let min_cy = chunk_positions.iter().map(|p| p.1).min().unwrap();
+        let max_cy = chunk_positions.iter().map(|p| p.1).max().unwrap();
+
+        for chunk in self.chunks.values_mut() {
+            chunk.sky_light.fill(0);
+        }
+
+        let mut queue: VecDeque<IVec3> = VecDeque::new();
+
+        // Collect unique (cx, cz) column pairs.
+        let mut xz_set: std::collections::BTreeSet<(i32, i32)> = Default::default();
+        for &ChunkPos(cx, _, cz) in &chunk_positions {
+            xz_set.insert((cx, cz));
+        }
+
+        // Phase 1: column scan — propagate full sky light straight down through air.
+        // Solid blocks reset it to 0. All blocks with sky_light=15 seed the BFS.
+        for &(cx, cz) in &xz_set {
+            for lz in 0..CHUNK_SIZE {
+                for lx in 0..CHUNK_SIZE {
+                    let wx = cx * CHUNK_SIZE + lx;
+                    let wz = cz * CHUNK_SIZE + lz;
+                    let mut sky = 15u8;
+
+                    for cy in (min_cy..=max_cy).rev() {
+                        let cp = ChunkPos(cx, cy, cz);
+                        if let Some(chunk) = self.chunks.get_mut(&cp) {
+                            for ly in (0..CHUNK_SIZE).rev() {
+                                if chunk.get(lx, ly, lz).is_solid() {
+                                    sky = 0;
+                                }
+                                chunk.set_sky_light(lx, ly, lz, sky);
+                                if sky == 15 {
+                                    queue.push_back(IVec3::new(wx, cy * CHUNK_SIZE + ly, wz));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 2: BFS — spread light horizontally (and in all directions) at -1 per step.
+        let dirs = [
+            IVec3::X, IVec3::NEG_X,
+            IVec3::Z, IVec3::NEG_Z,
+            IVec3::Y, IVec3::NEG_Y,
+        ];
+        while let Some(pos) = queue.pop_front() {
+            let level = self.sky_light_at(pos);
+            if level == 0 { continue; }
+            for &dir in &dirs {
+                let nb = pos + dir;
+                if !self.chunks.contains_key(&ChunkPos::from_world_block(nb)) { continue; }
+                if self.get_block(nb).is_solid() { continue; }
+                let new_level = level - 1;
+                if new_level == 0 { continue; }
+                if self.sky_light_at(nb) >= new_level { continue; }
+                self.set_sky_light_at(nb, new_level);
+                queue.push_back(nb);
             }
         }
     }

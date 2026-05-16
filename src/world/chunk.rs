@@ -37,11 +37,32 @@ impl ChunkPos {
 
 pub struct Chunk {
     pub blocks: Box<[BlockType; CHUNK_VOLUME]>,
+    pub sky_light: Box<[u8; CHUNK_VOLUME]>,
 }
 
 impl Chunk {
     pub fn new_empty() -> Self {
-        Self { blocks: Box::new([BlockType::Air; CHUNK_VOLUME]) }
+        Self {
+            blocks: Box::new([BlockType::Air; CHUNK_VOLUME]),
+            sky_light: Box::new([0u8; CHUNK_VOLUME]),
+        }
+    }
+
+    pub fn get_sky_light(&self, lx: i32, ly: i32, lz: i32) -> u8 {
+        if lx < 0 || ly < 0 || lz < 0
+            || lx >= CHUNK_SIZE || ly >= CHUNK_SIZE || lz >= CHUNK_SIZE
+        {
+            return 15; // outside chunk = open sky
+        }
+        self.sky_light[index(lx, ly, lz)]
+    }
+
+    pub fn set_sky_light(&mut self, lx: i32, ly: i32, lz: i32, level: u8) {
+        if lx >= 0 && ly >= 0 && lz >= 0
+            && lx < CHUNK_SIZE && ly < CHUNK_SIZE && lz < CHUNK_SIZE
+        {
+            self.sky_light[index(lx, ly, lz)] = level;
+        }
     }
 
     pub fn get(&self, lx: i32, ly: i32, lz: i32) -> BlockType {
@@ -61,11 +82,12 @@ impl Chunk {
         }
     }
 
-    /// Build mesh with a cross-chunk-aware neighbor lookup closure.
-    /// `get_block(lx, ly, lz)` accepts local chunk coords that may be out of [0, CHUNK_SIZE).
-    pub fn build_mesh<F>(&self, origin: Vec3, get_block: F) -> (Vec<Vertex>, Vec<u32>)
+    /// Build mesh with cross-chunk-aware neighbor lookup closures.
+    /// Both closures accept local chunk coords that may be out of [0, CHUNK_SIZE).
+    pub fn build_mesh<F, G>(&self, origin: Vec3, get_block: F, get_sky_light: G) -> (Vec<Vertex>, Vec<u32>)
     where
         F: Fn(i32, i32, i32) -> BlockType,
+        G: Fn(i32, i32, i32) -> u8,
     {
         let mut verts: Vec<Vertex> = Vec::new();
         let mut idxs: Vec<u32> = Vec::new();
@@ -101,6 +123,7 @@ impl Chunk {
                         let corners = face_corners([wx, wy, wz], face);
                         let normal = face.normal().to_array();
                         let brightness = face_brightness(face);
+                        let sky_factor = get_sky_light(x + n.x, y + n.y, z + n.z) as f32 / 15.0;
                         let offsets = ao_offsets(face);
                         let ao: [f32; 4] = std::array::from_fn(|i| {
                             let ([s1x, s1y, s1z], [s2x, s2y, s2z], [cx, cy, cz]) = offsets[i];
@@ -111,7 +134,7 @@ impl Chunk {
                         });
 
                         for (i, c) in corners.iter().enumerate() {
-                            let v = ao[i];
+                            let v = ao[i] * sky_factor;
                             verts.push(Vertex {
                                 position: *c,
                                 uv: uvs[i],
