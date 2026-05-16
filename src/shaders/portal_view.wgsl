@@ -49,7 +49,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let light = ambient + diffuse;
     let lit = tex_color.rgb * light * in.color.rgb;
 
-    let dist = length(in.world_pos - camera.cam_pos);
+    let dist = length(in.world_pos.xz - camera.cam_pos.xz);
     let fog_t = smoothstep(55.0, 70.0, dist);
     let day_t = clamp((ambient - 0.08) / 0.92, 0.0, 1.0);
     let fog_color = mix(vec3<f32>(0.008, 0.008, 0.038), vec3<f32>(0.52, 0.76, 0.96), day_t);

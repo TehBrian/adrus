@@ -205,8 +205,18 @@ impl Renderer {
             let proj = camera.proj_matrix(aspect);
 
             let view_a = pa.virtual_camera(camera, pb);
+            // The virtual camera's world position is the origin of view_a's inverse.
+            // The oblique clip normal must point AWAY from the virtual camera (into the
+            // scene to render). If the virtual cam is on the same side as pb.normal, we
+            // must negate it; otherwise use it as-is.
+            let virt_pos_a = view_a.inverse().transform_point3(glam::Vec3::ZERO);
+            let clip_n_a = if (virt_pos_a - pb.center).dot(pb.normal) > 0.0 {
+                -pb.normal
+            } else {
+                pb.normal
+            };
             let virt_a = camera_uniform_raw(
-                oblique_near_proj(proj, view_a, pb.normal, pb.center) * view_a,
+                oblique_near_proj(proj, view_a, clip_n_a, pb.center) * view_a,
                 camera.position,
                 sun_dir,
                 ambient,
@@ -214,8 +224,14 @@ impl Renderer {
             ctx.queue.write_buffer(&self.portal_a_buf, 0, bytemuck::bytes_of(&virt_a));
 
             let view_b = pb.virtual_camera(camera, pa);
+            let virt_pos_b = view_b.inverse().transform_point3(glam::Vec3::ZERO);
+            let clip_n_b = if (virt_pos_b - pa.center).dot(pa.normal) > 0.0 {
+                -pa.normal
+            } else {
+                pa.normal
+            };
             let virt_b = camera_uniform_raw(
-                oblique_near_proj(proj, view_b, pa.normal, pa.center) * view_b,
+                oblique_near_proj(proj, view_b, clip_n_b, pa.center) * view_b,
                 camera.position,
                 sun_dir,
                 ambient,

@@ -290,6 +290,7 @@ impl PortalPair {
 
     /// Check if the player crossed a portal plane this tick and teleport if so.
     /// `prev_feet` is the feet position before movement, `new_feet` is after.
+    /// `half` is the player AABB half-extents (needed to ensure exit clearance).
     /// Returns Some((new_feet_pos, new_velocity, new_yaw, new_pitch)) if teleported.
     pub fn check_teleport(
         &self,
@@ -298,17 +299,18 @@ impl PortalPair {
         velocity: Vec3,
         yaw: f32,
         pitch: f32,
+        half: Vec3,
     ) -> Option<(Vec3, Vec3, f32, f32)> {
         if let (Some(pa), Some(pb)) = (&self.a, &self.b) {
             if crossed_plane(prev_feet, new_feet, pa.center, pa.normal)
                 && within_portal_bounds(new_feet, pa)
             {
-                return Some(teleport(new_feet, velocity, yaw, pitch, pa, pb));
+                return Some(teleport(prev_feet, new_feet, velocity, yaw, pitch, pa, pb, half));
             }
             if crossed_plane(prev_feet, new_feet, pb.center, pb.normal)
                 && within_portal_bounds(new_feet, pb)
             {
-                return Some(teleport(new_feet, velocity, yaw, pitch, pb, pa));
+                return Some(teleport(prev_feet, new_feet, velocity, yaw, pitch, pb, pa, half));
             }
         }
         None
@@ -350,20 +352,45 @@ fn within_portal_bounds(pos: Vec3, portal: &Portal) -> bool {
 }
 
 /// Teleport from `src` portal to `dst` portal.
+/// `prev_pos` and `pos` are the feet positions before and after movement this frame.
 fn teleport(
+    prev_pos: Vec3,
     pos: Vec3,
     vel: Vec3,
     yaw: f32,
     pitch: f32,
     src: &Portal,
     dst: &Portal,
+    half: Vec3,
 ) -> (Vec3, Vec3, f32, f32) {
     // 180° flip around local Y (portal frame up) — same reasoning as virtual_camera.
     let rot_180 = Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI);
     let src_to_dst = dst.transform() * Mat4::from_quat(rot_180) * src.transform().inverse();
 
-    let new_pos = src_to_dst.transform_point3(pos);
+    // Find the exact crossing point on the src plane (sub-frame precision). Transforming
+    // this point — rather than `pos` (which overshoots by up to one frame) — ensures
+    // the exit position is precisely the corresponding point on the dst plane with the
+    // remaining travel re-applied in the exit frame. This eliminates the micro-lurch that
+    // would occur if only `pos` were teleported and then snapped to meet the clearance.
+    let d_prev = (prev_pos - src.center).dot(src.normal); // > 0 (front side)
+    let d_next = (pos - src.center).dot(src.normal);       // < 0 (crossed)
+    let t = d_prev / (d_prev - d_next);                    // fraction of frame at which crossing occurred
+    let on_plane = prev_pos + (pos - prev_pos) * t;        // exact point on src plane
+    let remaining = pos - on_plane;                         // movement after crossing
+
+    let mut new_pos = src_to_dst.transform_point3(on_plane);
+    new_pos += src_to_dst.transform_vector3(remaining);
     let new_vel = src_to_dst.transform_vector3(vel);
+
+    // Clamp exit position so the AABB doesn't clip into the exit wall. After the
+    // sub-frame interpolation the residual error here is tiny (just floating-point
+    // noise around the crossing), so this nudge is imperceptibly small in practice.
+    let half_in_normal = half.dot(dst.normal.abs());
+    let d_exit = (new_pos - dst.center).dot(dst.normal);
+    let min_clearance = half_in_normal + 0.02;
+    if d_exit < min_clearance {
+        new_pos += dst.normal * (min_clearance - d_exit);
+    }
 
     // Transform the camera's forward vector (not just a yaw delta) to get correct
     // orientation for any portal angle combination, including pitch.

@@ -130,7 +130,7 @@ impl PlayerController {
         // Portal teleportation: detect plane crossing between prev and new feet.
         if self.teleport_cooldown <= 0.0 {
             if let Some((new_feet, new_vel, new_yaw, new_pitch)) =
-                portals.check_teleport(prev_feet, self.feet_pos, self.velocity, camera.yaw, camera.pitch)
+                portals.check_teleport(prev_feet, self.feet_pos, self.velocity, camera.yaw, camera.pitch, half)
             {
                 self.feet_pos = new_feet;
                 self.velocity = new_vel;
