@@ -100,16 +100,32 @@ impl Chunk {
                         let base = verts.len() as u32;
                         let corners = face_corners([wx, wy, wz], face);
                         let normal = face.normal().to_array();
+                        let brightness = face_brightness(face);
+                        let offsets = ao_offsets(face);
+                        let ao: [f32; 4] = std::array::from_fn(|i| {
+                            let ([s1x, s1y, s1z], [s2x, s2y, s2z], [cx, cy, cz]) = offsets[i];
+                            let s1 = get_block(x + s1x, y + s1y, z + s1z).is_solid();
+                            let s2 = get_block(x + s2x, y + s2y, z + s2z).is_solid();
+                            let co = get_block(x + cx, y + cy, z + cz).is_solid();
+                            vertex_ao(s1, s2, co) * brightness
+                        });
 
                         for (i, c) in corners.iter().enumerate() {
+                            let v = ao[i];
                             verts.push(Vertex {
                                 position: *c,
                                 uv: uvs[i],
                                 normal,
-                                color: [1.0, 1.0, 1.0, 1.0],
+                                color: [v, v, v, 1.0],
                             });
                         }
-                        idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+
+                        // Flip the quad diagonal when AO is asymmetric to avoid a dark stripe artifact.
+                        if ao[0] + ao[2] < ao[1] + ao[3] {
+                            idxs.extend_from_slice(&[base, base + 1, base + 3, base + 1, base + 2, base + 3]);
+                        } else {
+                            idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                        }
                     }
                 }
             }
@@ -121,6 +137,67 @@ impl Chunk {
 
 fn index(x: i32, y: i32, z: i32) -> usize {
     (y * CHUNK_SIZE * CHUNK_SIZE + z * CHUNK_SIZE + x) as usize
+}
+
+fn face_brightness(face: Face) -> f32 {
+    match face {
+        Face::PosY => 1.0,
+        Face::NegY => 0.5,
+        _ => 0.8,
+    }
+}
+
+/// Returns [(side1, side2, corner) offsets; 4 vertices] for AO sampling.
+/// Offsets are relative to the block position, within the face's tangent plane.
+/// Vertex order matches face_corners().
+fn ao_offsets(face: Face) -> [([i32; 3], [i32; 3], [i32; 3]); 4] {
+    match face {
+        Face::PosX => [
+            ([0, -1, 0], [0, 0,  1], [0, -1,  1]),
+            ([0, -1, 0], [0, 0, -1], [0, -1, -1]),
+            ([0,  1, 0], [0, 0, -1], [0,  1, -1]),
+            ([0,  1, 0], [0, 0,  1], [0,  1,  1]),
+        ],
+        Face::NegX => [
+            ([0, -1, 0], [0, 0, -1], [0, -1, -1]),
+            ([0, -1, 0], [0, 0,  1], [0, -1,  1]),
+            ([0,  1, 0], [0, 0,  1], [0,  1,  1]),
+            ([0,  1, 0], [0, 0, -1], [0,  1, -1]),
+        ],
+        Face::PosY => [
+            ([-1, 0, 0], [0, 0,  1], [-1, 0,  1]),
+            ([ 1, 0, 0], [0, 0,  1], [ 1, 0,  1]),
+            ([ 1, 0, 0], [0, 0, -1], [ 1, 0, -1]),
+            ([-1, 0, 0], [0, 0, -1], [-1, 0, -1]),
+        ],
+        Face::NegY => [
+            ([-1, 0, 0], [0, 0, -1], [-1, 0, -1]),
+            ([ 1, 0, 0], [0, 0, -1], [ 1, 0, -1]),
+            ([ 1, 0, 0], [0, 0,  1], [ 1, 0,  1]),
+            ([-1, 0, 0], [0, 0,  1], [-1, 0,  1]),
+        ],
+        Face::PosZ => [
+            ([-1, 0, 0], [0, -1, 0], [-1, -1, 0]),
+            ([ 1, 0, 0], [0, -1, 0], [ 1, -1, 0]),
+            ([ 1, 0, 0], [0,  1, 0], [ 1,  1, 0]),
+            ([-1, 0, 0], [0,  1, 0], [-1,  1, 0]),
+        ],
+        Face::NegZ => [
+            ([ 1, 0, 0], [0, -1, 0], [ 1, -1, 0]),
+            ([-1, 0, 0], [0, -1, 0], [-1, -1, 0]),
+            ([-1, 0, 0], [0,  1, 0], [-1,  1, 0]),
+            ([ 1, 0, 0], [0,  1, 0], [ 1,  1, 0]),
+        ],
+    }
+}
+
+fn vertex_ao(side1: bool, side2: bool, corner: bool) -> f32 {
+    let n = if side1 && side2 {
+        0u8
+    } else {
+        3 - side1 as u8 - side2 as u8 - corner as u8
+    };
+    n as f32 / 3.0
 }
 
 /// Returns the 4 corners in CCW order when viewed from outside (along the face normal).
