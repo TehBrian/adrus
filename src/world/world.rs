@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{IVec3, Vec3};
+use noise::{Fbm, NoiseFn, Perlin};
 use wgpu::{Device, Queue};
 
 use super::{
@@ -22,17 +23,24 @@ impl World {
             meshes: HashMap::new(),
             dirty: HashSet::new(),
         };
-        // Generate a flat world 16×16 chunks around origin
+
+        let terrain_noise: Fbm<Perlin> = Fbm::new(42);
+        let biome_noise: Fbm<Perlin> = Fbm::new(137);
+        let gravel_noise = Perlin::new(271);
+
         for cx in -4..=4 {
             for cz in -4..=4 {
                 for cy in 0..=5 {
                     let pos = ChunkPos(cx, cy, cz);
-                    let chunk = generate_chunk(pos);
+                    let chunk = generate_chunk(pos, &terrain_noise, &biome_noise, &gravel_noise);
                     w.chunks.insert(pos, chunk);
                     w.dirty.insert(pos);
                 }
             }
         }
+
+        place_trees(&mut w, &terrain_noise, &biome_noise);
+
         w
     }
 
@@ -159,20 +167,57 @@ impl World {
     }
 }
 
-fn generate_chunk(pos: ChunkPos) -> Chunk {
+fn surface_height(wx: i32, wz: i32, terrain_noise: &Fbm<Perlin>) -> i32 {
+    let v = terrain_noise.get([wx as f64 * 0.005, wz as f64 * 0.005]);
+    (64.0 + v * 16.0) as i32
+}
+
+fn biome_val(wx: i32, wz: i32, biome_noise: &Fbm<Perlin>) -> f64 {
+    biome_noise.get([wx as f64 * 0.002, wz as f64 * 0.002])
+}
+
+fn hash2(x: i32, z: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(2654435761).wrapping_add(z as u32);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x45d9f3b);
+    h ^= h >> 16;
+    h
+}
+
+fn generate_chunk(
+    pos: ChunkPos,
+    terrain_noise: &Fbm<Perlin>,
+    biome_noise: &Fbm<Perlin>,
+    gravel_noise: &Perlin,
+) -> Chunk {
     let mut chunk = Chunk::new_empty();
     let world_y_base = pos.1 * CHUNK_SIZE;
 
-    for y in 0..CHUNK_SIZE {
-        let wy = world_y_base + y;
-        for z in 0..CHUNK_SIZE {
-            for x in 0..CHUNK_SIZE {
-                let block = if wy < 63 {
-                    BlockType::Stone
-                } else if wy == 63 {
-                    BlockType::Dirt
-                } else if wy == 64 {
-                    BlockType::Grass
+    for z in 0..CHUNK_SIZE {
+        for x in 0..CHUNK_SIZE {
+            let wx = pos.0 * CHUNK_SIZE + x;
+            let wz = pos.2 * CHUNK_SIZE + z;
+
+            let surface = surface_height(wx, wz, terrain_noise);
+            let biome = biome_val(wx, wz, biome_noise);
+
+            let (surface_block, sub_block) = if biome < -0.2 {
+                (BlockType::Sand, BlockType::Sand)
+            } else if biome > 0.25 {
+                (BlockType::Snow, BlockType::Dirt)
+            } else {
+                (BlockType::Grass, BlockType::Dirt)
+            };
+
+            for y in 0..CHUNK_SIZE {
+                let wy = world_y_base + y;
+                let block = if wy < surface - 3 {
+                    let gv = gravel_noise.get([wx as f64 * 0.08, wy as f64 * 0.08, wz as f64 * 0.08]);
+                    if gv > 0.65 && wy > 30 { BlockType::Gravel } else { BlockType::Stone }
+                } else if wy < surface {
+                    sub_block
+                } else if wy == surface {
+                    surface_block
                 } else {
                     BlockType::Air
                 };
@@ -182,4 +227,41 @@ fn generate_chunk(pos: ChunkPos) -> Chunk {
     }
 
     chunk
+}
+
+fn place_trees(world: &mut World, terrain_noise: &Fbm<Perlin>, biome_noise: &Fbm<Perlin>) {
+    for wx in (-4 * CHUNK_SIZE)..(5 * CHUNK_SIZE) {
+        for wz in (-4 * CHUNK_SIZE)..(5 * CHUNK_SIZE) {
+            if hash2(wx, wz) % 20 != 0 {
+                continue;
+            }
+            let biome = biome_val(wx, wz, biome_noise);
+            if biome < -0.2 || biome > 0.25 {
+                continue;
+            }
+            let surface = surface_height(wx, wz, terrain_noise);
+            let trunk_height = 4 + (hash2(wx.wrapping_add(1), wz) % 2) as i32;
+
+            for dy in 1..=trunk_height {
+                let p = IVec3::new(wx, surface + dy, wz);
+                if world.in_bounds(p) && !world.get_block(p).is_solid() {
+                    world.set_block(p, BlockType::Log);
+                }
+            }
+
+            let leaf_center_y = surface + trunk_height;
+            for dx in -2i32..=2 {
+                for dy in -2i32..=2 {
+                    for dz in -2i32..=2 {
+                        if dx * dx + dy * dy + dz * dz <= 6 {
+                            let p = IVec3::new(wx + dx, leaf_center_y + dy, wz + dz);
+                            if world.in_bounds(p) && !world.get_block(p).is_solid() {
+                                world.set_block(p, BlockType::Leaves);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
